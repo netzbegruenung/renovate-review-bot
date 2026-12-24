@@ -38,7 +38,7 @@ REPO_FILES = {
 
 
 def _iso(days_ago):
-  time = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days_ago)
+  time = datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=days_ago)
   return time.strftime('%Y-%m-%dT%H:%M:%SZ')
 
 

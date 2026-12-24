@@ -3,7 +3,7 @@
 import html
 import re
 import urllib.parse
-import xml.etree.ElementTree as ElementTree
+from xml.etree import ElementTree
 
 import requests
 
@@ -49,7 +49,8 @@ def search_terms(name, repo):
       candidates.append(owner)
   terms = []
   for candidate in candidates:
-    for term in (candidate, re.sub(r'[-_](server|docker|ce|oss|community|app|core)$', '', candidate, flags=re.I)):
+    shortened = re.sub(r'[-_](server|docker|ce|oss|community|app|core)$', '', candidate, flags=re.IGNORECASE)
+    for term in (candidate, shortened):
       if len(term) >= 3 and term.lower() not in GENERIC_TERMS and term.lower() not in map(str.lower, terms):
         terms.append(term)
   return terms

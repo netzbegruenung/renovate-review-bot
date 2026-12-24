@@ -17,6 +17,6 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -m venv .venv
-      - run: .venv/bin/pip install --quiet '.[test]' ruff
+      - run: .venv/bin/pip install --quiet '.[test]'
       - run: .venv/bin/ruff check renovate_review_bot tests
       - run: .venv/bin/pytest

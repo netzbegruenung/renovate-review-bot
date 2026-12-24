@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "renovate-review-bot"
-version = "1.0.0"
+version = "1.0.1"
 description = "Reviews Renovate version bumps and leaves a note about priority and supply chain attack risk"
 readme = "README.md"
 license = "Apache-2.0"
@@ -12,7 +12,7 @@ requires-python = ">=3.11"
 dependencies = ["requests"]
 
 [project.optional-dependencies]
-test = ["pytest"]
+test = ["pytest", "ruff==0.17.8"]
 
 [project.scripts]
 renovate-triage = "renovate_review_bot.cli:run"

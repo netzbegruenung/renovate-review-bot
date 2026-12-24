@@ -15,7 +15,7 @@ def log_block(title, text, indent='    '):
 
 
 def now_utc():
-  return datetime.datetime.now(datetime.timezone.utc)
+  return datetime.datetime.now(datetime.UTC)
 
 
 def parse_time(value):
@@ -23,7 +23,7 @@ def parse_time(value):
   if not value:
     return None
   try:
-    return datetime.datetime.fromisoformat(value.replace('Z', '+00:00'))
+    return datetime.datetime.fromisoformat(value)
   except ValueError:
     return None
 
