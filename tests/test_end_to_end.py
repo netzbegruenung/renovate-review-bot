@@ -54,6 +54,28 @@ def test_euvd_vulnerabilities_of_the_product(services):
   assert comment_state(body)['advisories'] == ['EUVD-2026-1']
 
 
+def test_rate_limited_euvd_requests_are_retried(services, monkeypatch, capsys):
+  sleeps = []
+  monkeypatch.setattr('time.sleep', sleeps.append)
+  handle = services.handle
+  rate_limited = {'remaining': 2}
+
+  def handle_with_rate_limit(method, url, params=None, json_body=None):
+    if url == fake_services.EUVD and rate_limited['remaining']:
+      rate_limited['remaining'] -= 1
+      return 429, {'error': 'Too many concurrent search requests. Please try again shortly.'}
+    return handle(method, url, params, json_body)
+
+  services.handle = handle_with_rate_limit
+
+  cli.main([])
+
+  assert sleeps == [5, 15]
+  assert 'Warning' not in capsys.readouterr().err
+  [comment] = writes_to(services, 'POST', '/issues/8/comments')
+  assert 'EUVD-2026-1 (CVE-2026-9)' in comment['body']
+
+
 def test_gitlab_source_issues_and_llm_tools(services):
   cli.main([])
 
