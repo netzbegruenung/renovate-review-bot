@@ -56,13 +56,13 @@ class JsonApi:
       response = self.session.get(f'{self.base_url}{path}', params=params, timeout=30)
       if response.status_code != 429 or delay is None:
         return response
-      delay = _retry_after(response) or delay
+      delay = retry_after(response) or delay
       print(f'  {self.name} request {path} was rate-limited, retrying in {delay} s.')
       time.sleep(delay)
     return response
 
 
-def _retry_after(response):
+def retry_after(response):
   try:
     return min(max(int(response.headers.get('Retry-After', '')), 1), MAX_RETRY_AFTER)
   except ValueError:

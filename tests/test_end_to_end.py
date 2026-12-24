@@ -76,6 +76,29 @@ def test_rate_limited_euvd_requests_are_retried(services, monkeypatch, capsys):
   assert 'EUVD-2026-1 (CVE-2026-9)' in comment['body']
 
 
+def test_failed_llm_requests_are_retried(services, monkeypatch, capsys):
+  sleeps = []
+  monkeypatch.setattr('time.sleep', sleeps.append)
+  handle = services.handle
+  failures = {'remaining': 2}
+
+  def handle_with_failures(method, url, params=None, json_body=None):
+    if url == fake_services.LLM_URL and failures['remaining']:
+      failures['remaining'] -= 1
+      return 500, {'error': {'code': 500, 'message': 'The model produced output that does not match the expected '
+                                                     'peg-native format'}}
+    return handle(method, url, params, json_body)
+
+  services.handle = handle_with_failures
+
+  cli.main([])
+
+  assert sleeps == [5, 15]
+  assert 'OpenAI-compatible API returned HTTP 500' in capsys.readouterr().out
+  [comment] = writes_to(services, 'PATCH', '/issues/comments/101')
+  assert '**Urgency**: 🔴 fixes remote code execution' in comment['body']
+
+
 def test_gitlab_source_issues_and_llm_tools(services):
   cli.main([])
 

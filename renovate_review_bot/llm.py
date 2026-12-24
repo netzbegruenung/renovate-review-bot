@@ -3,11 +3,13 @@
 import dataclasses
 import json
 import re
+import time
 import urllib.parse
 
 import requests
 
 from . import euvd
+from .api import retry_after
 from .repository import format_grep
 from .sources import ALL_HOSTS, IssueRef
 from .util import log_block, now_utc, truncate, warn
@@ -17,6 +19,8 @@ MAX_TOOL_OUTPUT = 12_000
 MAX_ISSUE_BODY_CHARS = 6_000
 MAX_ISSUE_COMMENT_CHARS = 1_500
 MAX_EUVD_QUERY_LENGTH = 100
+RETRY_DELAYS = (5, 15)  # seconds before each retry of a failed LLM request
+RETRY_STATUSES = {429, 500, 502, 503, 504}
 ALLOWED_LINK_HOSTS = {*ALL_HOSTS, 'redirect.github.com'}
 URL_RE = re.compile(r'(?<![\w/])(?:[a-z][a-z0-9+.-]*:)?//[^\s)\]>"\'<]*', re.IGNORECASE)
 
@@ -168,7 +172,7 @@ class LlmClient:
           payload['tool_choice'] = 'none'
       started = now_utc()
       try:
-        response = self.session.post(self.url, json=payload, timeout=300)
+        response = self._post_with_retries(payload)
       except requests.RequestException as exc:
         warn(f'Could not reach the OpenAI-compatible API: {exc}')
         return None
@@ -197,6 +201,24 @@ class LlmClient:
       messages.extend(_run_tool_call(call, tools) for call in calls)
     warn(f'LLM gave no answer within {MAX_TOOL_ROUNDS + 1} rounds.')
     return None
+
+  def _post_with_retries(self, payload):
+    '''Retry transient failures, e.g. llama.cpp answering HTTP 500 when it cannot parse the sampled output.'''
+    for delay in (*RETRY_DELAYS, None):
+      try:
+        response = self.session.post(self.url, json=payload, timeout=300)
+      except requests.ConnectionError as exc:
+        if delay is None:
+          raise
+        problem = f'failed: {exc}'
+      else:
+        if response.status_code not in RETRY_STATUSES or delay is None:
+          return response
+        delay = retry_after(response) or delay
+        problem = f'returned HTTP {response.status_code}: {response.text[:200]}'
+      print(f'  The OpenAI-compatible API {problem}, retrying in {delay} s.')
+      time.sleep(delay)
+    return response
 
 
 def _run_tool_call(call, tools):
