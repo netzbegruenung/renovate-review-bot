@@ -34,7 +34,8 @@ class Triage:
     if not updates:
       warn(f'PR #{number}: no update table found in the PR body.')
       return
-    # Only the account of RENOVATE_API_TOKEN writes the triage comment.
+    # Only the account of RENOVATE_API_TOKEN writes the triage comment. Without the read:user scope the account
+    # cannot be looked up and is assumed to be the Renovate account that opened the PR.
     login = self.forgejo.login or author
     comment_id, previous_state = find_triage_comment(self.forgejo.comments(number), login)
     previous_state = previous_state or {}

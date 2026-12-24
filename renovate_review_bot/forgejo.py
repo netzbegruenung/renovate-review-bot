@@ -1,5 +1,7 @@
 '''Forgejo REST client for the repository of the pipeline.'''
 
+import functools
+
 import requests
 
 from .util import warn
@@ -16,7 +18,12 @@ class Forgejo:
     self.repo_path = f'/repos/{owner}/{repo}'
     self.session = requests.Session()
     self.session.headers['Authorization'] = f'token {token}'
-    self.login = (self._request('GET', '/user') or {}).get('login')
+
+  @functools.cached_property
+  def login(self):
+    '''Account of the token, None if the token lacks the optional read:user scope.'''
+    user = self._request('GET', '/user', quiet_statuses=(403,))
+    return user.get('login') if isinstance(user, dict) else None
 
   def pull_request(self, number):
     return self._request('GET', f'{self.repo_path}/pulls/{number}')
@@ -51,11 +58,13 @@ class Forgejo:
       if event.get('type') == 'label' and (event.get('label') or {}).get('name') == name
     ]
 
-  def _request(self, method, path, **kwargs):
+  def _request(self, method, path, quiet_statuses=(), **kwargs):
     try:
       response = self.session.request(method, f'{self.api}{path}', timeout=30, **kwargs)
     except requests.RequestException as exc:
       warn(f'Forgejo {method} {path} failed: {exc}')
+      return None
+    if response.status_code in quiet_statuses:
       return None
     if response.status_code not in (200, 201, 204):
       warn(f'Forgejo {method} {path} returned HTTP {response.status_code}: {response.text[:200]}')

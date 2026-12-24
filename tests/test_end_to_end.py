@@ -43,6 +43,23 @@ def test_cron_triages_all_renovate_prs(services):
   assert not [write for write in services.writes if '/9' in write[1]]
 
 
+def test_token_without_read_user_scope_uses_the_pr_author(services, capsys):
+  handle = services.handle
+
+  def without_read_user(method, url, params=None, json_body=None):
+    if url == f'{fake_services.FORGE}/user':
+      return 403, {'message': 'token does not have at least one of required scope(s): [read:user]'}
+    return handle(method, url, params, json_body)
+
+  services.handle = without_read_user
+
+  cli.main([])
+
+  assert 'Warning' not in capsys.readouterr().err
+  assert writes_to(services, 'PATCH', '/issues/comments/101')
+  assert writes_to(services, 'DELETE', '/issues/7/labels/31') == [None]
+
+
 def test_young_release_with_red_flags_is_blocked(services):
   published = fake_services._iso(0.05)
   services.get_routes[f'{fake_services.GITHUB}/releases/tags/v1.1.0']['published_at'] = published

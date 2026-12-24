@@ -42,7 +42,7 @@ Secrets:
 
 | Variable | Description |
 | --- | --- |
-| `RENOVATE_API_TOKEN` | Forgejo token that writes the comment and the labels (required) |
+| `RENOVATE_API_TOKEN` | Forgejo token that writes the comment and the labels (required). With the optional `read:user` scope, the bot looks up the token's account; without it, the bot assumes the token belongs to the Renovate account that opens the PRs |
 | `GITHUB_TOKEN` | Read-only GitHub token for public repositories (without it GitHub allows 60 requests per hour) |
 | `OPENAI_API_KEY` | API key of the OpenAI-compatible API (without it the LLM assessment is skipped) |
 
