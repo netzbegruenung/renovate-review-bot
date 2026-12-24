@@ -2,7 +2,7 @@
 
 from . import osv
 from .findings import HARD, INFO, Advisory
-from .versions import in_range, strip_version_prefix
+from .versions import in_range, is_patched, strip_version_prefix
 
 
 def check_osv(findings, update, datasource, old_sha, new_sha):
@@ -27,9 +27,9 @@ def check_github_advisories(findings, github, repo, old_version, new_version):
   advisories = github.get(f'/repos/{repo}/security-advisories', {'per_page': 100, 'state': 'published'})
   known = {advisory_id for advisory in findings.advisories for advisory_id in advisory.ids}
   for advisory in advisories if isinstance(advisories, list) else []:
-    ranges = [vuln.get('vulnerable_version_range') for vuln in advisory.get('vulnerabilities') or []]
-    old_affected = any(in_range(old_version, value) for value in ranges)
-    new_affected = any(in_range(new_version, value) is not False for value in ranges)
+    vulns = advisory.get('vulnerabilities') or []
+    old_affected = any(_affects(old_version, vuln) for vuln in vulns)
+    new_affected = any(_affects(new_version, vuln, unknown=True) for vuln in vulns)
     if not old_affected or new_affected:
       continue
     if advisory.get('ghsa_id') in known or advisory.get('cve_id') in known:
@@ -40,6 +40,14 @@ def check_github_advisories(findings, github, repo, old_version, new_version):
       summary=f'{(advisory.get("severity") or "").upper()} {advisory.get("summary", "")}'.strip()[:160],
       source='GitHub',
     ))
+
+
+def _affects(version, vuln, unknown=False):
+  '''Whether a GitHub advisory vulnerability affects the version; `unknown` if its range cannot be parsed.'''
+  if is_patched(version, vuln.get('patched_versions')):
+    return False
+  affected = in_range(version, vuln.get('vulnerable_version_range'))
+  return unknown if affected is None else affected
 
 
 def _osv_vulns(update, datasource, old_sha, new_sha):

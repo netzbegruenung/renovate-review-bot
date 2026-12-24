@@ -8,7 +8,7 @@ from renovate_review_bot.llm import Assessment, parse_assessment, sanitize_markd
 from renovate_review_bot.renovate import Update, compare_tags, parse_updates, product_names
 from renovate_review_bot.repository import Repository
 from renovate_review_bot.sources import CODEBERG, GITHUB, GITLAB, SourceRepo, linked_issues
-from renovate_review_bot.versions import in_range, version_key
+from renovate_review_bot.versions import in_range, is_patched, version_key
 
 RENOVATE_BODY = '''This PR contains the following updates:
 
@@ -113,6 +113,23 @@ def test_version_key(version, expected):
 ])
 def test_in_range(version, version_range, expected):
   assert in_range(version, version_range) is expected
+
+
+@pytest.mark.parametrize(('version', 'expected'), [
+  ('8.9.3', True),
+  ('8.9.2', True),
+  ('8.9.1', False),
+  ('9.0.0', False),
+  ('9.1.0', True),
+  ('10.0.0', True),
+  ('8.4.9', False),
+])
+def test_is_patched_with_backports(version, expected):
+  assert is_patched(version, '>=9.1.0, >=9.0.1, >=8.9.2, >=8.8.3, >=8.7.3, >=8.6.5, >=8.5.6') is expected
+
+
+def test_is_patched_without_patched_versions():
+  assert is_patched('1.0.0', None) is False
 
 
 def findings_with(*levels, age_hours=None):
