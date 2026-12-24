@@ -7,15 +7,17 @@ import urllib.parse
 
 import requests
 
+from . import euvd
 from .repository import format_grep
+from .sources import ALL_HOSTS, IssueRef
 from .util import log_block, now_utc, truncate, warn
 
 MAX_TOOL_ROUNDS = 12
 MAX_TOOL_OUTPUT = 12_000
 MAX_ISSUE_BODY_CHARS = 6_000
 MAX_ISSUE_COMMENT_CHARS = 1_500
-MAX_ISSUE_COMMENTS = 10
-ALLOWED_LINK_HOSTS = {'github.com', 'redirect.github.com'}
+MAX_EUVD_QUERY_LENGTH = 100
+ALLOWED_LINK_HOSTS = {*ALL_HOSTS, 'redirect.github.com'}
 URL_RE = re.compile(r'(?<![\w/])(?:[a-z][a-z0-9+.-]*:)?//[^\s)\]>"\'<]*', re.IGNORECASE)
 
 TOOLS = [
@@ -54,15 +56,33 @@ TOOLS = [
   {
     'type': 'function',
     'function': {
-      'name': 'fetch_github_issue',
-      'description': "Fetch an issue or pull request of the updated package's GitHub repository.",
+      'name': 'fetch_issue',
+      'description': "Fetch an issue or pull request (merge request on GitLab) of the updated package's source "
+                     'repository on GitHub, GitLab or Codeberg.',
       'parameters': {
         'type': 'object',
         'properties': {
-          'repo': {'type': 'string', 'description': 'owner/name, must be one of the repositories of this update.'},
+          'repo': {'type': 'string', 'description': 'Must be one of the source repositories of this update.'},
           'number': {'type': 'integer'},
+          'kind': {'type': 'string', 'enum': ['issue', 'pull_request'], 'description': 'Default: issue.'},
         },
         'required': ['repo', 'number'],
+      },
+    },
+  },
+  {
+    'type': 'function',
+    'function': {
+      'name': 'search_euvd',
+      'description': 'Search the European Vulnerability Database for vulnerabilities of a product, e.g. when the '
+                     'product name differs from the package name. Every word must appear in the product name.',
+      'parameters': {
+        'type': 'object',
+        'properties': {
+          'product': {'type': 'string', 'description': 'Product name, e.g. "Wiki.js".'},
+          'vendor': {'type': 'string', 'description': 'Optional vendor name.'},
+        },
+        'required': ['product'],
       },
     },
   },
@@ -72,16 +92,20 @@ TOOLS = [
 class Tools:
   '''Runs the tool calls of the model. Issues can only be fetched from the source repositories of the update.'''
 
-  def __init__(self, repository, github, allowed_repos):
+  def __init__(self, repository, clients, allowed_repos):
     self.repository = repository
-    self.github = github
-    self.allowed = {repo.lower(): repo for repo in allowed_repos if repo}
+    self.clients = clients
+    self.allowed = {}
+    for repo in filter(None, allowed_repos):
+      for key in (repo.name, repo.url, f'{repo.host}/{repo.path}'):
+        self.allowed[key.lower()] = repo
 
   def __call__(self, name, args):
     handler = {
       'grep_repo': self.grep_repo,
       'read_file': self.read_file,
-      'fetch_github_issue': self.fetch_github_issue,
+      'fetch_issue': self.fetch_issue,
+      'search_euvd': self.search_euvd,
     }.get(name)
     return handler(args) if handler else f'error: unknown tool {name}'
 
@@ -95,28 +119,34 @@ class Tools:
     except (TypeError, ValueError):
       return 'error: invalid line numbers'
 
-  def fetch_github_issue(self, args):
-    repo = self.allowed.get(str(args.get('repo', '')).lower())
+  def fetch_issue(self, args):
+    repo = self.allowed.get(str(args.get('repo', '')).strip().rstrip('/').lower())
     try:
       number = int(args.get('number'))
     except (TypeError, ValueError):
       return 'error: invalid number'
     if not repo:
-      return f'error: repo must be one of {", ".join(self.allowed.values()) or "none"}'
-    issue = self.github.get(f'/repos/{repo}/issues/{number}')
+      names = sorted({repo.name for repo in self.allowed.values()})
+      return f'error: repo must be one of {", ".join(names) or "none"}'
+    issue = self.clients.issues.fetch(IssueRef(repo, number, args.get('kind') == 'pull_request'), with_comments=True)
     if not issue:
       return 'error: not found'
-    comments = self.github.get(f'/repos/{repo}/issues/{number}/comments', {'per_page': MAX_ISSUE_COMMENTS}) or []
     parts = [
-      f'Title: {issue.get("title", "")}',
-      f'State: {issue.get("state", "")}',
-      f'Labels: {", ".join(label["name"] for label in issue.get("labels", []))}',
-      f'Body:\n{truncate(issue.get("body") or "", MAX_ISSUE_BODY_CHARS)}',
+      f'Title: {issue.title}',
+      f'State: {issue.state}',
+      f'Labels: {", ".join(issue.labels)}',
+      f'Body:\n{truncate(issue.body, MAX_ISSUE_BODY_CHARS)}',
     ]
-    for comment in comments:
-      author = (comment.get('user') or {}).get('login', '')
-      parts.append(f'Comment by {author}:\n{truncate(comment.get("body") or "", MAX_ISSUE_COMMENT_CHARS)}')
+    for author, text in issue.comments:
+      parts.append(f'Comment by {author}:\n{truncate(text, MAX_ISSUE_COMMENT_CHARS)}')
     return '\n\n'.join(parts)
+
+  def search_euvd(self, args):
+    product = ' '.join(str(args.get('product', '')).split())[:MAX_EUVD_QUERY_LENGTH]
+    vendor = ' '.join(str(args.get('vendor') or '').split())[:MAX_EUVD_QUERY_LENGTH]
+    if not product:
+      return 'error: product is required'
+    return euvd.format_search(self.clients.euvd.search(product, vendor))
 
 
 class LlmClient:

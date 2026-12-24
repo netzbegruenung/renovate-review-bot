@@ -46,6 +46,8 @@ class Config:
   repo_name: str
   forge_token: str
   github_token: str = ''
+  gitlab_token: str = ''
+  codeberg_token: str = ''
   llm: LlmSettings = LlmSettings()
   repo_path: str = '.'
   repo_description: str = 'a repository that deploys and configures our services.'
@@ -64,6 +66,8 @@ class Config:
       repo_name=require_env('CI_REPO_NAME'),
       forge_token=require_env('RENOVATE_API_TOKEN'),
       github_token=env('GITHUB_TOKEN'),
+      gitlab_token=env('GITLAB_TOKEN'),
+      codeberg_token=env('CODEBERG_TOKEN'),
       llm=LlmSettings(
         base_url=env('OPENAI_API_BASE_URL').rstrip('/'),
         model=env('OPENAI_API_MODEL'),

@@ -4,12 +4,17 @@ import dataclasses
 import re
 import urllib.parse
 
-GITHUB_URL_RE = re.compile(r'https?://(?:redirect\.)?github\.com/([\w.-]+)/([\w.-]+)', re.IGNORECASE)
+from .sources import SourceRepo
+
 COMPARE_URL_RE = re.compile(
   r'https?://(?:redirect\.)?github\.com/([\w.-]+/[\w.-]+)/compare/([^\s)\]]+?)\.\.\.([^\s)\]]+)',
   re.IGNORECASE,
 )
 DIGEST_UPDATE_TYPES = {'digest', 'pindigest', 'pin digest'}
+GENERIC_NAMES = {
+  'action', 'actions', 'api', 'app', 'base', 'client', 'core', 'docker', 'hooks', 'image', 'library',
+  'release', 'server', 'tools', 'web',
+}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -17,7 +22,7 @@ class Update:
   '''One row of the update table in the PR body.'''
 
   name: str
-  source_repo: str | None = None
+  source_repo: SourceRepo | None = None
   update_type: str = ''
   datasource: str = ''
   old: str | None = None
@@ -32,13 +37,21 @@ def is_renovate_pr(pr, branch_prefix):
   return pr.get('head', {}).get('ref', '').startswith(branch_prefix)
 
 
-def github_repo_from_url(url):
-  '''"https://github.com/owner/name.git" -> "owner/name".'''
-  match = GITHUB_URL_RE.match(url or '')
-  if not match:
-    return None
-  name = re.sub(r'\.git$', '', match.group(2))
-  return f'{match.group(1)}/{name}'
+def product_names(name, repo=None):
+  '''Names the product of a package may have, e.g. "RocketChat/Rocket.Chat" -> Rocket.Chat, RocketChat.'''
+  candidates = [name.split('/')[-1]]
+  if repo:
+    owner, repo_name = repo.path.split('/')[0], repo.path.split('/')[-1]
+    candidates.append(repo_name)
+    if re.sub(r'\W', '', owner).lower() == re.sub(r'\W', '', repo_name).lower():
+      candidates.append(owner)
+  names = []
+  for candidate in candidates:
+    shortened = re.sub(r'[-_](server|docker|ce|oss|community|app|core)$', '', candidate, flags=re.IGNORECASE)
+    for term in (candidate, shortened):
+      if len(term) >= 3 and term.lower() not in GENERIC_NAMES and term.lower() not in map(str.lower, names):
+        names.append(term)
+  return names
 
 
 def parse_updates(body):
@@ -103,7 +116,7 @@ def _update_from_row(row):
   versions = re.findall(r'`([^`]+)`', change) or [part.strip() for part in re.split(r'->|→', change) if part.strip()]
   return Update(
     name=name,
-    source_repo=next(filter(None, map(github_repo_from_url, links)), None),
+    source_repo=next(filter(None, map(SourceRepo.from_url, links)), None),
     update_type=_clean(row.get('update', '')).lower(),
     datasource=_clean(row.get('datasource', '')).lower(),
     old=versions[0] if len(versions) >= 2 else None,

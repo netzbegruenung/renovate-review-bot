@@ -43,6 +43,47 @@ def test_cron_triages_all_renovate_prs(services):
   assert not [write for write in services.writes if '/9' in write[1]]
 
 
+def test_euvd_vulnerabilities_of_the_product(services):
+  cli.main([])
+
+  [comment] = writes_to(services, 'POST', '/issues/8/comments')
+  body = comment['body']
+  assert '- example/gadget: EUVD-2026-1 (CVE-2026-9), EUVD: CVSS 9.8 Gadget allows RCE.' in body
+  assert 'EUVD lists vulnerabilities that still affect the new version: EUVD-2026-2' in body
+  assert 'EUVD-2026-3' not in body
+  assert comment_state(body)['advisories'] == ['EUVD-2026-1']
+
+
+def test_gitlab_source_issues_and_llm_tools(services):
+  cli.main([])
+
+  [comment] = writes_to(services, 'POST', '/issues/10/comments')
+  assert '[group/tool](https://gitlab.com/group/sub/tool)' in comment['body']
+  assert 'Supply-chain checks are only available for GitHub, skipped for https://gitlab.com/group/sub/tool' in (
+    comment['body'])
+
+  request = next(r for r in services.llm_requests if 'gitlab.com/group/sub/tool' in r['messages'][1]['content'])
+  user_message = request['messages'][1]['content']
+  assert 'gitlab.com/group/sub/tool!3: Fix token check [labels: security]' in user_message
+  assert 'gitlab.com/group/sub/tool#4: Token bypass [labels: -]' in user_message
+  merge_request, other_repo, euvd_search = [m['content'] for m in request['messages'] if m['role'] == 'tool']
+  assert merge_request.startswith('Title: Fix token check\n\nState: merged')
+  assert other_repo == 'error: repo must be one of gitlab.com/group/sub/tool'
+  assert 'EUVD-2026-3 (-), CVSS ?, published ?\n  affected: Gadget Android app 0 <3.0' in euvd_search
+
+
+def test_codeberg_issues(services):
+  from renovate_review_bot.github import GitHub
+  from renovate_review_bot.sources import IssueRef, IssueSources, SourceRepo
+
+  repo = SourceRepo.from_url('https://codeberg.org/owner/project/releases/tag/v1')
+  issue = IssueSources(GitHub('')).fetch(IssueRef(repo, 2), with_comments=True)
+
+  assert issue.title == 'Codeberg bug'
+  assert issue.labels == ['bug']
+  assert issue.comments == [('dev', 'Confirmed')]
+
+
 def test_token_without_read_user_scope_uses_the_pr_author(services, capsys):
   handle = services.handle
 
@@ -84,8 +125,8 @@ def test_dry_run_writes_nothing(services, capsys):
 def test_unchanged_pull_request_is_skipped(services, monkeypatch, capsys):
   monkeypatch.setenv('CI_PIPELINE_EVENT', 'pull_request')
   monkeypatch.setenv('CI_COMMIT_PULL_REQUEST', '8')
-  previous = {'supply': 'unchecked', 'signals': [], 'advisories': [], 'versions': ['example/gadget:2.0->2.1'],
-              'releases': {}, 'news': []}
+  previous = {'supply': 'unchecked', 'signals': [], 'advisories': ['EUVD-2026-1'],
+              'versions': ['example/gadget:2.0->2.1'], 'releases': {}, 'news': []}
   services.get_routes[f'{fake_services.REPO}/issues/8/comments'] = [
     {'id': 5, 'user': {'login': 'renovate-bot'},
      'body': f'<!-- renovate-triage -->\n<!-- renovate-triage-state: {json.dumps(previous)} -->'},

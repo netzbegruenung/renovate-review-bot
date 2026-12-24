@@ -38,7 +38,7 @@ class LabelChanges:
 
 
 def decide_urgency(assessment, has_advisory):
-  '''High urgency needs a fixed advisory from OSV or GitHub, the LLM alone only reads untrusted release notes.'''
+  '''High urgency needs a fixed advisory from OSV, GitHub or EUVD, the LLM alone only reads untrusted release notes.'''
   if assessment.level == 'high' and has_advisory:
     return Urgency('high', assessment.reason)
   if assessment.level is None and has_advisory:
@@ -93,7 +93,7 @@ def _package_table(all_findings):
     facts = findings.facts
     package = facts['package']
     if facts.get('source_repo'):
-      package = f'[{package}](https://github.com/{facts["source_repo"]})'
+      package = f'[{package}]({facts["source_repo"]})'
     change = f'`{facts.get("old") or "?"}` → `{facts.get("new") or "?"}`'
     lines.append(f'| {package} | {facts.get("update_type") or "-"} | {change} | {facts.get("released", "-")} '
                  f'| {facts.get("commits", "-")} | {facts.get("files", "-")} |')

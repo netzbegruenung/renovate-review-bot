@@ -7,17 +7,17 @@ from .checks import check_update
 from .comment import LabelChanges, build_comment, decide_urgency, find_triage_comment
 from .findings import INFO, Findings, supply_verdict, verdict_note
 from .llm import Tools, parse_assessment
-from .renovate import parse_updates
+from .renovate import parse_updates, product_names
 from .util import log_block, warn
 
 LOGGED_FACTS = ('datasource', 'new_tag', 'released', 'branch', 'releaser', 'commits', 'files')
 
 
 class Triage:
-  def __init__(self, config, forgejo, github, repository, llm, dry_run):
+  def __init__(self, config, forgejo, clients, repository, llm, dry_run):
     self.config = config
     self.forgejo = forgejo
-    self.github = github
+    self.clients = clients
     self.repository = repository
     self.llm = llm  # None disables the assessment
     self.dry_run = dry_run
@@ -80,17 +80,18 @@ class Triage:
     all_findings = []
     repos = []
     for update in updates:
-      print(f'  {update.name}: {update.old} -> {update.new} ({update.update_type or "?"}, '
-            f'source {update.source_repo or "unknown"})')
+      source = update.source_repo.name if update.source_repo else 'unknown'
+      print(f'  {update.name}: {update.old} -> {update.new} ({update.update_type or "?"}, source {source})')
       known = state.known_release(previous_state, update)
       try:
-        findings, repo = check_update(self.github, self.repository, update, pr.get('body') or '', known)
+        findings, repo = check_update(self.clients, self.repository, update, pr.get('body') or '', known)
       except Exception as exc:  # noqa: BLE001 - one broken update must not stop the others
         warn(f'Checks for {update.name} failed: {exc!r}')
-        findings, repo = Findings.for_update(update, update.source_repo), update.source_repo
+        repo = update.source_repo
+        findings = Findings.for_update(update, repo.url if repo else None)
         findings.add(INFO, 'error', 'Checks failed, see the CI log')
       findings.release_record = findings.release_record or known
-      findings.news = news.matching(security_news, news.search_terms(update.name, repo))
+      findings.news = news.matching(security_news, product_names(update.name, repo))
       _log_findings(findings)
       all_findings.append(findings)
       repos.append(repo)
@@ -105,7 +106,7 @@ class Triage:
       prompt.user_message(pr, changed_files, all_findings, verdict, self.repository),
     ]
     print(f'  LLM input: {len(messages[1]["content"])} chars')
-    text = self.llm.complete(messages, Tools(self.repository, self.github, repos))
+    text = self.llm.complete(messages, Tools(self.repository, self.clients, repos))
     if text is not None:
       log_block('  LLM answer:', text)
     assessment = parse_assessment(text)

@@ -17,12 +17,15 @@ import os
 import sys
 
 from . import news
+from .checks import Clients
 from .config import Config, ConfigError
+from .euvd import Euvd
 from .forgejo import Forgejo
 from .github import GitHub
 from .llm import LlmClient
 from .renovate import is_renovate_pr
 from .repository import Repository
+from .sources import IssueSources
 from .triage import Triage
 from .util import warn
 
@@ -44,7 +47,7 @@ def main(argv=None):
   triage = Triage(
     config,
     Forgejo(config.forge_url, config.repo_owner, config.repo_name, config.forge_token),
-    _github(config),
+    _clients(config),
     _repository(config),
     _llm(config),
     args.dry_run,
@@ -65,10 +68,11 @@ def run():
     warn(f'Renovate triage failed: {exc!r}')
 
 
-def _github(config):
+def _clients(config):
   if not config.github_token:
     warn('GITHUB_TOKEN is not set, GitHub allows only 60 requests per hour.')
-  return GitHub(config.github_token)
+  github = GitHub(config.github_token)
+  return Clients(github, IssueSources(github, config.gitlab_token, config.codeberg_token), Euvd())
 
 
 def _repository(config):

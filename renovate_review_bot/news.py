@@ -13,10 +13,6 @@ FEED_URL = 'https://www.heise.de/security/Alerts/feed.xml'
 FEED_HOST = 'www.heise.de'
 ATOM_NS = '{http://www.w3.org/2005/Atom}'
 MAX_NEWS_PER_PR = 10
-GENERIC_TERMS = {
-  'action', 'actions', 'api', 'app', 'base', 'client', 'core', 'docker', 'hooks', 'image', 'library',
-  'release', 'server', 'tools', 'web',
-}
 
 
 def fetch():
@@ -39,25 +35,8 @@ def safe_link(url):
   return url if parts.scheme == 'https' and parts.hostname == FEED_HOST else ''
 
 
-def search_terms(name, repo):
-  '''Product names to look for, e.g. "RocketChat/Rocket.Chat" -> Rocket.Chat, RocketChat.'''
-  candidates = [name.split('/')[-1]]
-  if repo and '/' in repo:
-    owner, repo_name = repo.split('/', 1)
-    candidates.append(repo_name)
-    if re.sub(r'\W', '', owner).lower() == re.sub(r'\W', '', repo_name).lower():
-      candidates.append(owner)
-  terms = []
-  for candidate in candidates:
-    shortened = re.sub(r'[-_](server|docker|ce|oss|community|app|core)$', '', candidate, flags=re.IGNORECASE)
-    for term in (candidate, shortened):
-      if len(term) >= 3 and term.lower() not in GENERIC_TERMS and term.lower() not in map(str.lower, terms):
-        terms.append(term)
-  return terms
-
-
 def matching(news, terms):
-  '''Entries whose title or summary contains one of the terms as a word.'''
+  '''Entries whose title or summary contains one of the terms (product names) as a word.'''
   if not terms:
     return []
   pattern = re.compile(r'(?<![\w.])(?:' + '|'.join(map(re.escape, terms)) + r')(?!\w)', re.IGNORECASE)

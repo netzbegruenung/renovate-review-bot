@@ -3,8 +3,10 @@
 Scenario (cron run over three open PRs):
   #7  acme/widget v1.0.0 -> v1.1.0, released 10 days ago with several medium red flags and a fixed advisory;
       an earlier triage comment exists and the bot added "Priority/Low" before.
-  #8  docker image example/gadget 2.0 -> 2.1 without GitHub source.
+  #8  docker image example/gadget 2.0 -> 2.1 without source repository; EUVD lists a fixed and a remaining
+      vulnerability of "Gadget Server" and one of the unrelated "Gadget Android app".
   #9  not a Renovate PR.
+  #10 group/sub/tool 1.0 -> 1.1 from GitLab, linking a merge request and an issue.
 '''
 
 import datetime
@@ -16,7 +18,19 @@ import requests
 FORGE = 'https://git.example.org/api/v1'
 REPO = f'{FORGE}/repos/org/salt'
 GITHUB = 'https://api.github.com/repos/acme/widget'
+GITLAB = 'https://gitlab.com/api/v4/projects/group%2Fsub%2Ftool'
+CODEBERG = 'https://codeberg.org/api/v1/repos/owner/project'
+EUVD = 'https://euvdservices.enisa.europa.eu/api/search'
 LLM_URL = 'https://llm.example.org/v1/chat/completions'
+
+EUVD_GADGET = [
+  {'id': 'EUVD-2026-1', 'aliases': 'CVE-2026-9\n', 'baseScore': 9.8, 'description': 'Gadget allows RCE.\nMore.',
+   'enisaIdProduct': [{'product': {'name': 'Gadget Server'}, 'product_version': '0 <2.1'}]},
+  {'id': 'EUVD-2026-2', 'aliases': '', 'baseScore': 5.0, 'exploitedSince': 'Dec 1, 2026', 'description': 'Leak',
+   'enisaIdProduct': [{'product': {'name': 'gadget'}, 'product_version': '2.1'}]},
+  {'id': 'EUVD-2026-3', 'aliases': '', 'description': 'App bug',
+   'enisaIdProduct': [{'product': {'name': 'Gadget Android app'}, 'product_version': '0 <3.0'}]},
+]
 
 ENV = {
   'CI_FORGE_URL': 'https://git.example.org',
@@ -59,6 +73,13 @@ PR_8_BODY = '''| Package | Update | Change |
 | example/gadget | minor | `2.0` -> `2.1` |
 '''
 
+PR_10_BODY = '''| Package | Update | Change |
+|---|---|---|
+| [group/tool](https://gitlab.com/group/sub/tool) | minor | `1.0` -> `1.1` |
+
+Fixed in https://gitlab.com/group/sub/tool/-/merge_requests/3 for https://gitlab.com/group/sub/tool/-/issues/4
+'''
+
 OLD_STATE = {'supply': 'green', 'priority': 'Priority/Low', 'versions': ['acme/widget:v1.0.0->v1.0.9']}
 
 FEED = f'''<?xml version="1.0" encoding="utf-8"?>
@@ -88,7 +109,8 @@ class FakeServices:
     self.get_routes = {
       f'{FORGE}/user': {'login': 'renovate-bot'},
       f'{REPO}/pulls': [self.pr(7, PR_7_BODY, labels=[{'id': 31, 'name': 'Priority/Low'}]), self.pr(8, PR_8_BODY),
-                        {'number': 9, 'title': 'Manual change', 'head': {'ref': 'feature'}, 'user': {'login': 'dev'}}],
+                        {'number': 9, 'title': 'Manual change', 'head': {'ref': 'feature'}, 'user': {'login': 'dev'}},
+                        self.pr(10, PR_10_BODY)],
       f'{REPO}/issues/7/comments': [
         {'id': 100, 'user': {'login': 'someone'}, 'body': 'LGTM'},
         {'id': 101, 'user': {'login': 'renovate-bot'},
@@ -130,6 +152,13 @@ class FakeServices:
                              'body': 'Details'},
       f'{GITHUB}/issues/5/comments': [{'user': {'login': 'alice'}, 'body': 'Fixed'}],
       'https://www.heise.de/security/Alerts/feed.xml': FEED.encode(),
+      f'{REPO}/issues/10/comments': [],
+      f'{REPO}/pulls/10/files': [{'filename': 'pillars/tool.sls'}],
+      f'{GITLAB}/merge_requests/3': {'title': 'Fix token check', 'state': 'merged', 'labels': ['security'],
+                                     'description': 'Checks the token'},
+      f'{GITLAB}/issues/4': {'title': 'Token bypass', 'state': 'closed', 'labels': [], 'description': 'Bypass'},
+      f'{CODEBERG}/issues/2': {'title': 'Codeberg bug', 'state': 'open', 'labels': [{'name': 'bug'}], 'body': 'Bug'},
+      f'{CODEBERG}/issues/2/comments': [{'user': {'login': 'dev'}, 'body': 'Confirmed'}],
     }
     for pr in self.get_routes[f'{REPO}/pulls']:
       self.get_routes[f'{REPO}/pulls/{pr["number"]}'] = pr
@@ -160,13 +189,28 @@ class FakeServices:
       return 200, ([] if params['author'] == 'newbie' else [{'sha': 'x'}])
     if path.startswith(FORGE) and params.get('page', 1) > 1:
       return 200, []
+    if path == EUVD:
+      items = EUVD_GADGET if params.get('product', '').lower() == 'gadget' else []
+      return 200, {'items': items, 'total': len(items)}
+    if path.startswith(GITLAB) and path.endswith('/notes'):
+      return 401, {'message': '401 Unauthorized'}
     if path not in self.get_routes:
       return 404, {'message': 'Not Found'}
     return 200, self.get_routes[path]
 
   def _llm(self, payload):
     messages = payload['messages']
-    if messages[-1]['role'] == 'user':
+    if messages[-1]['role'] == 'user' and 'gitlab.com' in messages[1]['content']:
+      calls = [
+        ('fetch_issue', {'repo': 'gitlab.com/group/sub/tool', 'number': 3, 'kind': 'pull_request'}),
+        ('fetch_issue', {'repo': 'acme/widget', 'number': 5}),
+        ('search_euvd', {'product': 'Gadget'}),
+      ]
+      message = {'role': 'assistant', 'content': '', 'tool_calls': [
+        {'id': f'call-{n}', 'type': 'function', 'function': {'name': name, 'arguments': json.dumps(args)}}
+        for n, (name, args) in enumerate(calls)
+      ]}
+    elif messages[-1]['role'] == 'user':
       call = {'id': 'call-1', 'type': 'function',
               'function': {'name': 'grep_repo', 'arguments': json.dumps({'pattern': 'version'})}}
       message = {'role': 'assistant', 'content': 'Looking.', 'tool_calls': [call]}
