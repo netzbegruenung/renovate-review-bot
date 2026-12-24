@@ -1,0 +1,211 @@
+'''Chat with an OpenAI-compatible API, read-only tools for the model and parsing of its answer.'''
+
+import dataclasses
+import json
+import re
+import urllib.parse
+
+import requests
+
+from .repository import format_grep
+from .util import log_block, now_utc, truncate, warn
+
+MAX_TOOL_ROUNDS = 12
+MAX_TOOL_OUTPUT = 12_000
+MAX_ISSUE_BODY_CHARS = 6_000
+MAX_ISSUE_COMMENT_CHARS = 1_500
+MAX_ISSUE_COMMENTS = 10
+ALLOWED_LINK_HOSTS = {'github.com', 'redirect.github.com'}
+URL_RE = re.compile(r'(?<![\w/])(?:[a-z][a-z0-9+.-]*:)?//[^\s)\]>"\'<]*', re.IGNORECASE)
+
+TOOLS = [
+  {
+    'type': 'function',
+    'function': {
+      'name': 'grep_repo',
+      'description': 'Search our repository. Returns up to 100 matching lines as path:line: text.',
+      'parameters': {
+        'type': 'object',
+        'properties': {
+          'pattern': {'type': 'string', 'description': 'Text to search for (case-insensitive).'},
+          'regex': {'type': 'boolean', 'description': 'Treat pattern as a Python regular expression.'},
+          'path': {'type': 'string', 'description': 'Only search below this directory.'},
+        },
+        'required': ['pattern'],
+      },
+    },
+  },
+  {
+    'type': 'function',
+    'function': {
+      'name': 'read_file',
+      'description': 'Read lines of a file in our repository (at most 300 lines per call).',
+      'parameters': {
+        'type': 'object',
+        'properties': {
+          'path': {'type': 'string'},
+          'start_line': {'type': 'integer'},
+          'end_line': {'type': 'integer'},
+        },
+        'required': ['path'],
+      },
+    },
+  },
+  {
+    'type': 'function',
+    'function': {
+      'name': 'fetch_github_issue',
+      'description': "Fetch an issue or pull request of the updated package's GitHub repository.",
+      'parameters': {
+        'type': 'object',
+        'properties': {
+          'repo': {'type': 'string', 'description': 'owner/name, must be one of the repositories of this update.'},
+          'number': {'type': 'integer'},
+        },
+        'required': ['repo', 'number'],
+      },
+    },
+  },
+]
+
+
+class Tools:
+  '''Runs the tool calls of the model. Issues can only be fetched from the source repositories of the update.'''
+
+  def __init__(self, repository, github, allowed_repos):
+    self.repository = repository
+    self.github = github
+    self.allowed = {repo.lower(): repo for repo in allowed_repos if repo}
+
+  def __call__(self, name, args):
+    handler = {
+      'grep_repo': self.grep_repo,
+      'read_file': self.read_file,
+      'fetch_github_issue': self.fetch_github_issue,
+    }.get(name)
+    return handler(args) if handler else f'error: unknown tool {name}'
+
+  def grep_repo(self, args):
+    results = self.repository.grep(str(args.get('pattern', '')), bool(args.get('regex')), str(args.get('path', '')))
+    return format_grep(results)
+
+  def read_file(self, args):
+    try:
+      return self.repository.read(str(args.get('path', '')), args.get('start_line'), args.get('end_line'))
+    except (TypeError, ValueError):
+      return 'error: invalid line numbers'
+
+  def fetch_github_issue(self, args):
+    repo = self.allowed.get(str(args.get('repo', '')).lower())
+    try:
+      number = int(args.get('number'))
+    except (TypeError, ValueError):
+      return 'error: invalid number'
+    if not repo:
+      return f'error: repo must be one of {", ".join(self.allowed.values()) or "none"}'
+    issue = self.github.get(f'/repos/{repo}/issues/{number}')
+    if not issue:
+      return 'error: not found'
+    comments = self.github.get(f'/repos/{repo}/issues/{number}/comments', {'per_page': MAX_ISSUE_COMMENTS}) or []
+    parts = [
+      f'Title: {issue.get("title", "")}',
+      f'State: {issue.get("state", "")}',
+      f'Labels: {", ".join(label["name"] for label in issue.get("labels", []))}',
+      f'Body:\n{truncate(issue.get("body") or "", MAX_ISSUE_BODY_CHARS)}',
+    ]
+    for comment in comments:
+      author = (comment.get('user') or {}).get('login', '')
+      parts.append(f'Comment by {author}:\n{truncate(comment.get("body") or "", MAX_ISSUE_COMMENT_CHARS)}')
+    return '\n\n'.join(parts)
+
+
+class LlmClient:
+  def __init__(self, settings):
+    self.model = settings.model
+    self.url = f'{settings.base_url}/chat/completions'
+    self.session = requests.Session()
+    self.session.headers.update({'Authorization': f'Bearer {settings.api_key}', 'Content-Type': 'application/json'})
+
+  def complete(self, messages, tools):
+    '''Let the model call tools until it answers. Returns the answer, None if the API fails.'''
+    messages = list(messages)
+    use_tools = True
+    for round_number in range(MAX_TOOL_ROUNDS + 1):
+      payload = {'model': self.model, 'messages': messages}
+      if use_tools:
+        payload['tools'] = TOOLS
+        if round_number == MAX_TOOL_ROUNDS:
+          payload['tool_choice'] = 'none'
+      started = now_utc()
+      try:
+        response = self.session.post(self.url, json=payload, timeout=300)
+      except requests.RequestException as exc:
+        warn(f'Could not reach the OpenAI-compatible API: {exc}')
+        return None
+      seconds = (now_utc() - started).total_seconds()
+      if response.status_code == 400 and use_tools and round_number == 0:
+        warn('The API rejected tool use, continuing without tools.')
+        use_tools = False
+        continue
+      if response.status_code != 200:
+        warn(f'The OpenAI-compatible API returned HTTP {response.status_code}: {response.text[:200]}')
+        return None
+      data = response.json()
+      choice = (data.get('choices') or [{}])[0]
+      message = choice.get('message', {})
+      calls = message.get('tool_calls') or []
+      usage = data.get('usage') or {}
+      print(f'  LLM round {round_number + 1}: {seconds:.1f} s, {usage.get("prompt_tokens", "?")} prompt / '
+            f'{usage.get("completion_tokens", "?")} completion tokens, finish: {choice.get("finish_reason")}, '
+            f'{len(calls)} tool call(s)')
+      content = message.get('content') or ''
+      if not calls:
+        return content.strip()
+      if content.strip():
+        log_block('  LLM note:', content)
+      messages.append({'role': 'assistant', 'content': content, 'tool_calls': calls})
+      messages.extend(_run_tool_call(call, tools) for call in calls)
+    warn(f'LLM gave no answer within {MAX_TOOL_ROUNDS + 1} rounds.')
+    return None
+
+
+def _run_tool_call(call, tools):
+  function = call.get('function', {})
+  try:
+    args = json.loads(function.get('arguments') or '{}')
+  except json.JSONDecodeError:
+    args = {}
+  result = tools(function.get('name', ''), args if isinstance(args, dict) else {})
+  first_line = result.splitlines()[0][:100] if result else ''
+  print(f'    tool {function.get("name")}({json.dumps(args, ensure_ascii=False)[:150]}) '
+        f'-> {len(result.splitlines())} lines, {len(result)} chars: {first_line}')
+  return {'role': 'tool', 'tool_call_id': call.get('id', ''), 'content': truncate(result, MAX_TOOL_OUTPUT)}
+
+
+@dataclasses.dataclass(frozen=True)
+class Assessment:
+  level: str | None = None  # high, medium, low; None if the answer has no URGENCY line
+  reason: str = ''
+  text: str = ''  # sanitized Markdown below the URGENCY line
+
+
+def parse_assessment(text):
+  lines = sanitize_markdown(text or '').strip().splitlines()
+  if not lines:
+    return Assessment()
+  match = re.match(r'\W*URGENCY:\s*(high|medium|low)\b\W*(.*)', lines[0], re.IGNORECASE)
+  if not match:
+    return Assessment(text='\n'.join(lines).strip())
+  return Assessment(match.group(1).lower(), match.group(2).strip(), '\n'.join(lines[1:]).strip())
+
+
+def sanitize_markdown(text):
+  '''Keep untrusted LLM output from loading or linking external URLs (e.g. to leak repository content).'''
+  text = text.replace('<', '&lt;').replace('![', '!\\[')
+
+  def check_url(match):
+    url = match.group(0)
+    host = urllib.parse.urlsplit(url if ':' in url else 'https:' + url).hostname
+    return url if (host or '').lower() in ALLOWED_LINK_HOSTS else '[link removed]'
+
+  return URL_RE.sub(check_url, text)

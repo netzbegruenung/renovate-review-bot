@@ -1,17 +1,40 @@
 # renovate-review-bot
 A bot that reviews Renovate version bumps and leaves a note about priority and supply chain attack risk
 
-`renovate-triage.py` runs as a Woodpecker CI step on Forgejo. For every Renovate PR it:
+`renovate-triage` runs as a Woodpecker CI step on Forgejo. For each dependency update in a Renovate pull request, it:
 
-- runs deterministic supply-chain checks against GitHub and OSV (tag not on a branch, new releaser, missing signatures
-  or provenance, tag moved, malicious-package advisories, ...) and adds the `blocked` label on a red verdict,
-- lets an LLM read the release notes, linked issues, heise security alerts and the repository with read-only tools to
-  judge the urgency, and adds a high, medium or low priority label,
-- posts or updates a single triage comment.
+1. runs deterministic supply-chain checks against GitHub and OSV (tag on a branch, releaser, signatures, provenance,
+   advisories, ...) and looks for heise security alerts that mention the package,
+2. lets an LLM read the release notes, linked issues, security alerts and the repository with read-only tools to judge
+   how urgent the update is,
+3. posts (or updates) a single triage comment and adds the label `blocked` (supply-chain red flags) and one priority
+   label: high (confirmed security fix that affects us), medium or low.
 
-Release notes are written upstream and untrusted, so the LLM cannot change the supply-chain verdict, and the high
-priority needs an OSV or GitHub advisory. A daily cron re-checks open Renovate PRs. See the docstring of the script for
-details.
+## How it works
+
+Release notes and issues are written by the upstream project, i.e. by an attacker if the release is compromised.
+Therefore the LLM can neither set nor suppress the supply-chain verdict, and the high priority additionally needs an
+advisory from OSV or GitHub. The LLM output may only link to GitHub, so it cannot leak repository content through
+links or images.
+
+Labels are only added when the finding is new, so a label removed by a human stays removed. When the urgency changes,
+the bot replaces the priority label it added itself.
+
+Compromised releases are usually withdrawn within a day or two. Medium red flags therefore stop blocking once a
+release has been public for 48 hours and is unchanged; a release that disappears or whose tag moves after the first
+check is a hard red flag. The bot removes `blocked` when the verdict is no longer red, but only if the PR timeline
+shows that the bot itself added the label last. The state of the previous run is stored in an HTML comment in the
+triage comment.
+
+Modes:
+
+- `pull_request` event: triage the PR of the pipeline; skipped when the versions and findings are unchanged (e.g. a
+  rebase).
+- `cron` event: re-check all open Renovate PRs for advisories published after the PR was opened and rewrite the full
+  report, including the LLM assessment.
+- `--pr <number>`: always triage the given PR. `--dry-run` prints the comment instead of posting it.
+
+The command always exits 0 so that it never blocks a merge. Errors are printed to stderr and visible in the CI log.
 
 ## Configuration
 
@@ -38,10 +61,13 @@ Settings:
 | `TRIAGE_LABEL_LOW` | `Priority/Low` | Priority label |
 | `TRIAGE_BRANCH_PREFIX` | `renovate/` | Branch prefix of Renovate PRs |
 
-Woodpecker also provides `CI_FORGE_URL`, `CI_REPO_OWNER`, `CI_REPO_NAME`, `CI_PIPELINE_EVENT` and
-`CI_COMMIT_PULL_REQUEST`.
+Woodpecker also provides `CI_FORGE_URL`, `CI_REPO_OWNER`, `CI_REPO_NAME`, `CI_PIPELINE_EVENT`,
+`CI_COMMIT_PULL_REQUEST` and `CI_WORKSPACE`.
 
 ## Woodpecker setup
+
+Install a release pinned to its commit, so that a moved tag cannot change the code that runs with the repository's
+secrets:
 
 ```yaml
   renovate-triage:
@@ -63,21 +89,67 @@ Woodpecker also provides `CI_FORGE_URL`, `CI_REPO_OWNER`, `CI_REPO_NAME`, `CI_PI
       - event: cron
         cron: renovate-triage
     commands:
-      - pip install --quiet --root-user-action=ignore requests
-      - python -c 'import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], "/tmp/renovate-triage.py")' https://raw.githubusercontent.com/netzbegruenung/renovate-review-bot/main/renovate-triage.py
-      - python /tmp/renovate-triage.py
+      # renovate: datasource=github-tags depName=netzbegruenung/renovate-review-bot
+      - pip install --quiet --root-user-action=ignore https://github.com/netzbegruenung/renovate-review-bot/archive/<commit>.tar.gz # v1.0.0
+      - renovate-triage
 ```
-
-Pin a commit instead of `main` in the download URL so that changes to the bot are reviewed before they run with the
-repository's secrets.
 
 - The secrets must be available for the events `pull_request` and `cron`.
 - Add a cron named `renovate-triage` on the default branch, daily before working hours.
 - Create the labels in the repository or organisation.
 
-Local test without posting:
+To let Renovate update the pin, add a custom manager to `renovate.json`:
+
+```json
+{
+  "customType": "regex",
+  "description": "renovate-review-bot installed in Woodpecker, pinned to the commit of a release tag",
+  "managerFilePatterns": ["/^\\.woodpecker\\.ya?ml$/"],
+  "matchStrings": [
+    "#\\s*renovate:\\s*datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+-\\s*pip install .*?/archive/(?<currentDigest>[0-9a-f]{40})\\.tar\\.gz\\s*#\\s*(?<currentValue>\\S+)\\s"
+  ]
+}
+```
+
+The bot then triages its own updates like any other dependency.
+
+## Development
+
+```
+renovate_review_bot/
+  cli.py           entry point: configuration, clients, pull_request and cron modes
+  config.py        settings from environment variables
+  triage.py        triage of one PR: checks, LLM assessment, labels, comment
+  renovate.py      parsing of the Renovate PR body
+  checks.py        all checks of one update
+  supply_chain.py  supply-chain checks against the GitHub repository of the release
+  advisories.py    security advisories from OSV and GitHub
+  news.py          heise security alerts
+  findings.py      results of the checks and the supply-chain verdict
+  prompt.py        LLM prompt
+  llm.py           OpenAI-compatible client, read-only tools, parsing of the answer
+  labels.py        which labels to add and remove
+  comment.py       urgency and the Markdown comment
+  state.py         state of the previous run, stored in the comment
+  forgejo.py, github.py, osv.py, repository.py
+                   API clients and read-only access to the checkout
+```
+
+Run the tests and a local dry run:
 
 ```sh
+python3 -m venv .venv
+.venv/bin/pip install -e '.[test]'
+.venv/bin/pytest
 CI_FORGE_URL=https://git.example.org CI_REPO_OWNER=org CI_REPO_NAME=salt RENOVATE_API_TOKEN=... \
-  TRIAGE_REPO_PATH=../salt python3 renovate-triage.py --pr 1234 --dry-run
+  TRIAGE_REPO_PATH=../salt .venv/bin/renovate-triage --pr 1234 --dry-run
 ```
+
+`tests/fake_services.py` fakes Forgejo, GitHub, OSV, the news feed and the LLM for the end-to-end tests.
+
+## Releasing
+
+1. Update `version` in `pyproject.toml` and merge it to `main`.
+2. Tag the merge commit and push the tag, e.g. `git tag -s v1.1.0 && git push origin v1.1.0`.
+3. The `Release` workflow runs the tests, checks that the tag matches the version and creates the GitHub release.
+4. Renovate opens PRs in the repositories that use the bot.

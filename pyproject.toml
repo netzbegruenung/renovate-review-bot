@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "renovate-review-bot"
+version = "1.0.0"
+description = "Reviews Renovate version bumps and leaves a note about priority and supply chain attack risk"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.11"
+dependencies = ["requests"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+renovate-triage = "renovate_review_bot.cli:run"
+
+[tool.setuptools.packages.find]
+include = ["renovate_review_bot*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+indent-width = 2
+
+[tool.ruff.format]
+quote-style = "single"
