@@ -11,6 +11,7 @@ from .repository import format_grep
 from .util import now_utc, truncate
 
 HTML_COMMENT_RE = re.compile(r'<!--.*?-->', re.DOTALL)
+RELEASE_NOTES_HEADING_RE = re.compile(r'^#+\s*Release Notes\s*$', re.IGNORECASE | re.MULTILINE)
 MAX_BODY_CHARS = 30_000
 MAX_RELEASE_NOTES_CHARS = 8_000
 MAX_USAGE_LINES = 60
@@ -64,6 +65,10 @@ Output format (Markdown, no HTML, nothing collapsed):
   "**Usage**": which hosts or services use it and how they are exposed.
   "**Relevant changes**": fixes or changes that matter for us, with links
   to the issues. Use "- nothing relevant" if there are none.
+  If the script reports that no release notes were found for an update,
+  its changes are unknown: never call it routine or say that nothing
+  relevant changed, write "- unknown, no release notes found" instead and
+  say in the urgency reason that the changes are unknown.
   "**Before merging**": breaking changes, migrations or changes needed in
   our repository, with file paths. Use "- nothing" if there are none.
   "**Supply chain**": only if you noticed something suspicious that the
@@ -88,6 +93,10 @@ def user_message(pr, changed_files, all_findings, verdict, repository):
     usage = repository.grep(findings.package, max_results=MAX_USAGE_LINES)
     parts.append(f'Lines in our repository mentioning {findings.package}:\n{format_grep(usage)}')
   body = _strip_html_comments(pr.get('body') or '')
+  without_notes = [findings.package for findings in all_findings if not _has_release_notes(findings, body)]
+  if without_notes:
+    parts.append(f'No release notes found for {", ".join(without_notes)} (neither a GitHub release nor release notes '
+                 'in the PR body): the changes are unknown.')
   parts.append(_untrusted('Renovate PR body with upstream release notes',
                           f'Title: {pr.get("title", "")}\n\n{truncate(body, MAX_BODY_CHARS)}'))
   for findings in all_findings:
@@ -114,6 +123,14 @@ def _facts(findings):
       f'{a.id} {" ".join(a.aliases)} ({a.source}): {a.summary}' for a in findings.advisories
     ],
   }
+
+
+def _has_release_notes(findings, body):
+  '''Whether the GitHub release or the "Release Notes" section that Renovate adds to the PR body has notes.'''
+  if findings.release_notes.strip():
+    return True
+  match = RELEASE_NOTES_HEADING_RE.search(body)
+  return bool(match) and findings.package.lower() in body[match.end():].lower()
 
 
 def _untrusted(source, text):

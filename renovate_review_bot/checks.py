@@ -1,6 +1,7 @@
 '''All deterministic checks of one update.'''
 
 import dataclasses
+import re
 
 from . import euvd
 from .advisories import check_github_advisories, check_osv
@@ -10,6 +11,7 @@ from .sources import GITHUB, SourceRepo, linked_issues
 from .supply_chain import SourceCheck
 
 MAX_LINKED_ISSUES = 15
+GHCR_IMAGE_RE = re.compile(r'ghcr\.io/([\w.-]+)/([\w.-]+)', re.IGNORECASE)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -22,7 +24,11 @@ class Clients:
 def source_repo(update, datasource):
   if update.source_repo:
     return update.source_repo
-  return SourceRepo(GITHUB, update.name) if datasource.startswith('github-') else None
+  if datasource.startswith('github-'):
+    return SourceRepo(GITHUB, update.name)
+  # Images on the GitHub container registry usually belong to the repository of the same name.
+  match = GHCR_IMAGE_RE.match(update.name)
+  return SourceRepo(GITHUB, f'{match.group(1)}/{match.group(2)}') if match else None
 
 
 def check_update(clients, repository, update, pr_body, known=None):
@@ -44,7 +50,7 @@ def check_update(clients, repository, update, pr_body, known=None):
   elif repo:
     findings.add(INFO, 'no-source', f'Supply-chain checks are only available for GitHub, skipped for {repo.url}')
   else:
-    findings.add(INFO, 'no-source', 'Source repository is not on GitHub, supply-chain checks skipped')
+    findings.add(INFO, 'no-source', 'Source repository unknown, supply-chain checks skipped')
   check_osv(findings, update, datasource, old_sha, new_sha)
   if repo and findings.checked:
     check_github_advisories(findings, clients.github, repo.path, update.old, update.new)

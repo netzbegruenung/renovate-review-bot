@@ -25,7 +25,8 @@ version ranges without lower bound describe one release branch each (`0 <8.3.8`,
 version's branch applies. For products whose name differs from the package (e.g. `requarks/wiki` is "Wiki.js"), the
 LLM can search the EUVD itself; those results do not count as confirmed advisories.
 
-Source repositories on GitHub, GitLab and Codeberg are recognized from the links in the PR body. The supply-chain
+Source repositories on GitHub, GitLab and Codeberg are recognized from the links in the PR body. Without a link,
+images from `ghcr.io/<owner>/<name>` are assumed to come from the GitHub repository `<owner>/<name>`. The supply-chain
 checks of tags and releases are only available for GitHub.
 
 Labels are only added when the finding is new, so a label removed by a human stays removed. When the urgency changes,

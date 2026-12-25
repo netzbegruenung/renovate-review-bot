@@ -1,6 +1,7 @@
 import pytest
 
-from renovate_review_bot import euvd, labels, news
+from renovate_review_bot import euvd, labels, news, prompt
+from renovate_review_bot.checks import source_repo
 from renovate_review_bot.comment import Urgency, decide_urgency
 from renovate_review_bot.config import Labels
 from renovate_review_bot.findings import HARD, MEDIUM, Findings, supply_verdict
@@ -44,6 +45,28 @@ def test_parse_updates():
 ])
 def test_source_repo_from_url(url, expected):
   assert SourceRepo.from_url(url) == expected
+
+
+@pytest.mark.parametrize(('name', 'datasource', 'expected'), [
+  ('ghcr.io/formbricks/formbricks', 'docker', SourceRepo(GITHUB, 'formbricks/formbricks')),
+  ('ghcr.io/acme/widget/worker', 'docker', SourceRepo(GITHUB, 'acme/widget')),
+  ('acme/widget', 'github-tags', SourceRepo(GITHUB, 'acme/widget')),
+  ('ghcr.io/acme', 'docker', None),
+  ('redis', 'docker', None),
+])
+def test_source_repo_guess(name, datasource, expected):
+  assert source_repo(Update(name), datasource) == expected
+
+
+def test_prompt_reports_missing_release_notes(tmp_path):
+  findings = [Findings('ghcr.io/acme/widget'), Findings('redis', release_notes='Fixes')]
+
+  def message(body):
+    return prompt.user_message({'body': body}, [], findings, 'unchecked', Repository(tmp_path))['content']
+
+  assert 'No release notes found for ghcr.io/acme/widget (' in message('Update')
+  with_notes = '### Release Notes\n<details><summary>acme/widget (ghcr.io/acme/widget)</summary>'
+  assert 'No release notes found' not in message(with_notes)
 
 
 def test_linked_issues():
